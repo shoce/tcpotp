@@ -1,4 +1,8 @@
-// GoGet GoFmt GoBuildNull
+/*
+GoGet
+GoFmt
+GoBuildNull
+*/
 
 package main
 
@@ -54,284 +58,108 @@ env vars (default value in square brackets):
 	OtpListPath [` + OtpListPathDef + `] - path to otp list file
 	OtpLogPath [` + OtpLogPathDef + `] - path to otp usage log file
 	TgToken - telegram api token
-	TgLogChatIds - list of chat ids to log auth events (example: "123,-321")
-	TgBossChatIds - list of chat ids to send new passwords to (example: "456")
+	TgLogChatIds - list of chat ids to log auth events (example [123,-321])
+	TgBossChatIds - list of chat ids to send new passwords to (example [456])
 	TgLogPrefix - prefix for every auth event log
 	TgLogSuffix - suffix for every auth event log
+	NoAuthAddrs - list of ipv4/ipv6 addresses, space-separated (example [127.0.0.1 ::1 10.0.0.1])
 `
 )
 
 var (
 	DEBUG bool
-
+	
 	TcpTimeout time.Duration
-
-	OtpListPath     string
-	OtpLogPath      string
+	
+	OtpListPath string
+	OtpLogPath string
 	OtpPipeLifetime time.Duration
-
-	TgApiUrl              = TgApiUrlDef
-	TgToken               string
-	TgLogChatIds          []int
-	TgBossChatIds         []int
-	TgLogPrefix           string
-	TgLogSuffix           string
-	TgParseMode           = ""
+	
+	TgApiUrl = TgApiUrlDef
+	TgToken string
+	TgLogChatIds []int
+	TgBossChatIds []int
+	TgLogPrefix string
+	TgLogSuffix string
+	TgParseMode = ""
 	TgDisableNotification = true
+	
+	NoAuthAddrs []string
+	
+	EF = fmt.Errorf
+	F = fmt.Sprintf
+	pout = fmt.Print
+	exit = os.Exit
+	args = os.Args[1:]
 )
 
-func init() {
-	var err error
-
-	rand.Seed(time.Now().Unix())
-
-	if len(os.Args) != 3 {
-		perr("args %+v"+NL, os.Args)
-		perr("%s", Usage)
-		os.Exit(1)
-	}
-
-	if os.Getenv("DEBUG") != "" {
-		DEBUG = true
-	}
-
-	if v := os.Getenv("TcpTimeout"); v != "" {
-		TcpTimeout, err = time.ParseDuration(v)
-		if err != nil {
-			perr("ERROR parse TcpTimeout duration %v", err)
-			os.Exit(1)
-		}
-	} else {
-		TcpTimeout = TcpTimeoutDef
-	}
-
-	if v := os.Getenv("OtpPipeLifetime"); v != "" {
-		OtpPipeLifetime, err = time.ParseDuration(v)
-		if err != nil {
-			perr("ERROR parse OtpPipeLifetime duration %v", err)
-			os.Exit(1)
-		}
-	} else {
-		OtpPipeLifetime = OtpPipeLifetimeDef
-	}
-
-	OtpListPath = os.Getenv("OtpListPath")
-	if OtpListPath == "" {
-		OtpListPath = OtpListPathDef
-	}
-	OtpLogPath = os.Getenv("OtpLogPath")
-	if OtpLogPath == "" {
-		OtpLogPath = OtpLogPathDef
-	}
-
-	if v := os.Getenv("TgApiUrl"); v != "" {
-		TgApiUrl = v
-	}
-	perr("TgApiUrl [%s]", TgApiUrl)
-
-	TgToken = os.Getenv("TgToken")
-	if TgToken == "" {
-		perr("WARNING empty TgToken env var")
-	}
-
-	for _, i := range strings.Split(os.Getenv("TgLogChatId"), ",") {
-		if i == "" {
-			continue
-		}
-		chatid, err := strconv.Atoi(i)
-		if err != nil || chatid == 0 {
-			perr("WARNING invalid TgLogChatId chat id [%s]", i)
-		}
-		TgLogChatIds = append(TgLogChatIds, chatid)
-	}
-	if len(TgLogChatIds) == 0 {
-		perr("WARNING empty or invalid TgLogChatId env var")
-	}
-
-	for _, i := range strings.Split(os.Getenv("TgBossChatId"), ",") {
-		if i == "" {
-			continue
-		}
-		chatid, err := strconv.Atoi(i)
-		if err != nil || chatid == 0 {
-			perr("WARNING invalid TgBossChatId chat id [%s]", i)
-		}
-		TgBossChatIds = append(TgBossChatIds, chatid)
-	}
-	if len(TgBossChatIds) == 0 {
-		perr("WARNING empty or invalid TgBossChatId env var")
-	}
-
-	TgLogPrefix = os.Getenv("TgLogPrefix")
-	perr("TgLogPrefix [%s]", TgLogPrefix)
-	TgLogSuffix = os.Getenv("TgLogSuffix")
-	perr("TgLogSuffix [%s]", TgLogSuffix)
-}
-
-func main() {
-	var err error
-
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		s := <-sigs
-		perr("signal [%s] received - exiting", s)
-		os.Exit(0)
-	}()
-
-	if _, err := getOtpList(); err != nil {
-		perr("ERROR get otp list %v", err)
-		os.Exit(1)
-	}
-
-	otplog, err := getOtpLog()
-	if err != nil {
-		perr("ERROR get otp log %v", err)
-		os.Exit(1)
-	}
-	for _, r := range otplog {
-		if tillExpire := r.Expire.Sub(time.Now()); tillExpire > 0 {
-			remoteAddr := r.Addr
-			perr("ip address %s session finishes in %d minutes", remoteAddr, int(tillExpire.Minutes()))
-			time.AfterFunc(tillExpire, func() {
-				finmsg := fmt.Sprintf(
-					"ip address %s session finished"+NL,
-					remoteAddr,
-				)
-				if err := tglog(finmsg, TgLogChatIds); err != nil {
-					perr("ERROR tglog %v", err)
-				}
-			})
-		}
-	}
-
-	checkNumValidOtp()
-
-	addr1, addr2 := os.Args[1], os.Args[2]
-
-	al1, ch1, err := allowAccept(addr1)
-	if err != nil {
-		perr("ERROR allowAccept [%s] %v", addr1, err)
-		os.Exit(1)
-	}
-	perr("DEBUG started goroutine to accept incoming connections")
-
-	al2, ch2, err := allowDial(addr2)
-	if err != nil {
-		perr("ERROR allowDial [%s] %v", addr2, err)
-		os.Exit(1)
-	}
-	perr("DEBUG started goroutine to dial outcoming connections")
-
-	for {
-		al1 <- true
-		conn1 := <-ch1
-		if conn1 == nil {
-			continue
-		}
-		perr("remote [%s] local [%s] ->", (*conn1).RemoteAddr(), (*conn1).LocalAddr())
-
-		go func(conn1 *net.Conn) {
-			defer (*conn1).Close()
-
-			al2 <- true
-			conn2 := <-ch2
-			if conn2 == nil {
-				return
-			}
-			perr("remote [%s] local [%s] -> local [%s] remote [%s]", (*conn1).RemoteAddr(), (*conn1).LocalAddr(), (*conn2).LocalAddr(), (*conn2).RemoteAddr())
-
-			defer (*conn2).Close()
-
-			tconn1 := timeoutConn{*conn1}
-			tconn2 := timeoutConn{*conn2}
-			go io.Copy(*conn2, tconn1)
-			io.Copy(*conn1, tconn2)
-		}(conn1)
-	}
-}
-
-func atonString(text string) string {
-	text = strings.ReplaceAll(text, CR, "<CR>")
-	text = strings.ReplaceAll(text, NL, "<NL>")
-	text = strings.ReplaceAll(text, "]", "\\]")
+func AtonString(text string) string {
+	text = strings.ReplaceAll(text, "[", "[[")
+	text = strings.ReplaceAll(text, "]", "[]")
+	text = strings.ReplaceAll(text, CR, "[\\r")
+	text = strings.ReplaceAll(text, NL, "[\\n")
 	return text
 }
 
-func perr(msg string, args ...interface{}) {
-	if strings.HasPrefix(msg, "DEBUG ") && !DEBUG {
-		return
-	}
+func perr(msg string) {
+	if strings.HasPrefix(msg, "DEBUG ") && !DEBUG { return }
 	tnow := time.Now().Local()
-	ts := fmt.Sprintf(
+	ts := F(
 		"<%03d:%02d%02d:%02d%02d>",
 		tnow.Year()%1000, tnow.Month(), tnow.Day(),
 		tnow.Hour(), tnow.Minute(),
 	)
-	msgtext := msg
-	if len(args) > 0 {
-		msgtext = fmt.Sprintf(msg, args...)
-	}
-	if TgToken != "" {
-		msgtext = strings.ReplaceAll(msgtext, TgToken, "[TgToken]")
-	}
-	fmt.Fprint(os.Stderr, ts+SP+msgtext+NL)
+	if TgToken!="" { msg = strings.ReplaceAll(msg, TgToken, "[TgToken]") }
+	fmt.Fprint(os.Stderr, ts+SP+msg+NL)
 }
 
 func tglog(msgtext string, chatids []int) error {
 	perr(msgtext)
-
 	type TgSendMessageRequest struct {
-		ChatId              int64  `json:"chat_id"`
-		Text                string `json:"text"`
-		ParseMode           string `json:"parse_mode,omitempty"`
-		DisableNotification bool   `json:"disable_notification"`
+		ChatId int64 `json:"chat_id"`
+		Text string `json:"text"`
+		ParseMode string `json:"parse_mode,omitempty"`
+		DisableNotification bool `json:"disable_notification"`
 	}
-
 	type TgSendMessageResponse struct {
-		OK          bool   `json:"ok"`
+		OK bool `json:"ok"`
 		Description string `json:"description"`
-		Result      struct {
+		Result struct {
 			MessageId int64 `json:"message_id"`
 		} `json:"result"`
 	}
-
 	msgtext = TgLogPrefix + msgtext + TgLogSuffix
-
 	for _, chatid := range chatids {
 		smreq := TgSendMessageRequest{
-			ChatId:              int64(chatid),
-			Text:                msgtext,
-			ParseMode:           TgParseMode,
+			ChatId: int64(chatid),
+			Text: msgtext,
+			ParseMode: TgParseMode,
 			DisableNotification: TgDisableNotification,
 		}
 		smreqjs, err := json.Marshal(smreq)
-		if err != nil {
-			return fmt.Errorf("json marshal %v", err)
+		if err!=nil {
+			return EF("json marshal %v", err)
 		}
 		smreqjsBuffer := bytes.NewBuffer(smreqjs)
-
 		var resp *http.Response
-		tgapiurl := fmt.Sprintf(TgApiUrl+"/bot%s/sendMessage", TgToken)
+		tgapiurl := F(TgApiUrl+"/bot%s/sendMessage", TgToken)
 		resp, err = http.Post(
 			tgapiurl,
 			"application/json",
 			smreqjsBuffer,
 		)
-		if err != nil {
-			return fmt.Errorf("http post url [%s] data [%s] %v", tgapiurl, smreqjs, err)
+		if err!=nil {
+			return EF("http post url [%s] data [%s] %v", tgapiurl, smreqjs, err)
 		}
-
 		var smresp TgSendMessageResponse
 		err = json.NewDecoder(resp.Body).Decode(&smresp)
-		if err != nil {
-			return fmt.Errorf("tg api reponse json decode %v", err)
+		if err!=nil {
+			return EF("tg api reponse json decode %v", err)
 		}
 		if !smresp.OK {
-			return fmt.Errorf("tg api response url [%s] data [%s] not ok %+v", tgapiurl, smreqjs, smresp)
+			return EF("tg api response url [%s] data [%s] not ok %+v", tgapiurl, smreqjs, smresp)
 		}
 	}
-
 	return nil
 }
 
@@ -354,15 +182,15 @@ func newpass() string {
 
 type OtpRecord struct {
 	Password string
-	Addr     string
-	Expire   time.Time
+	Addr string
+	Expire time.Time
 }
 
 func getOtpLog() ([]OtpRecord, error) {
 	var OtpLog []OtpRecord
 	var OtpLogLines []string
 	if OtpLogBytes, err := ioutil.ReadFile(OtpLogPath); err != nil {
-		if !os.IsNotExist(err) {
+		if ! os.IsNotExist(err) {
 			return nil, err
 		}
 		return nil, nil
@@ -375,46 +203,44 @@ func getOtpLog() ([]OtpRecord, error) {
 		}
 		rr := strings.Split(otprecord, TAB)
 		if len(rr) != 3 {
-			perr("otp log record invalid [%s]", otprecord)
+			perr(F("otp log record invalid [%s]", otprecord))
 			continue
 		}
 		password, addr, expires := rr[0], rr[1], rr[2]
 		if exptime, err := time.Parse(TimestampLayout, expires); err != nil {
-			perr("otp log record invalid expiration time [%s]", expires)
+			perr(F("otp log record invalid expiration time [%s]", expires))
 			continue
 		} else {
 			OtpLog = append(OtpLog, OtpRecord{password, addr, exptime})
 		}
 	}
-
 	return OtpLog, nil
 }
 
 func getOtpList() ([]string, error) {
 	var OtpList []string
-	if OtpListBytes, err := ioutil.ReadFile(OtpListPath); err != nil {
-		if !os.IsNotExist(err) {
+	if OtpListBytes, err := ioutil.ReadFile(OtpListPath); err!=nil {
+		if ! os.IsNotExist(err) {
 			return nil, err
 		}
 	} else {
 		OtpListLines := strings.Split(string(OtpListBytes), NL)
 		for _, s := range OtpListLines {
-			if s = strings.TrimSpace(s); s != "" && !strings.HasPrefix(s, "#") {
+			if s = strings.TrimSpace(s); s!="" && !strings.HasPrefix(s, "#") {
 				OtpList = append(OtpList, s)
 			}
 		}
 	}
-
 	return OtpList, nil
 }
 
 func getNumValidOtp() (int, error) {
 	var err error
 	var otplist, validotplist []string
-	if otplist, err = getOtpList(); err != nil {
+	if otplist, err = getOtpList(); err!=nil {
 		return 0, err
 	}
-	if otplog, err := getOtpLog(); err != nil {
+	if otplog, err := getOtpLog(); err!=nil {
 		return 0, err
 	} else {
 		for _, p := range otplist {
@@ -435,16 +261,16 @@ func getNumValidOtp() (int, error) {
 
 func checkNumValidOtp() {
 	numvalidotp, err := getNumValidOtp()
-	if err != nil {
-		perr("ERROR getNumValidOtp %v", err)
-		os.Exit(1)
+	if err!=nil {
+		perr(F("ERROR getNumValidOtp %v", err))
+		exit(1)
 	}
-	perr("count of valid one-time passwords available <%d>", numvalidotp)
-	if numvalidotp == 0 {
+	perr(F("count of valid one-time passwords available <%d>", numvalidotp))
+	if numvalidotp==0 {
 		err := genNewOtp()
-		if err != nil {
-			perr("ERROR genNewOtp %v", err)
-			os.Exit(1)
+		if err!=nil {
+			perr(F("ERROR genNewOtp %v", err))
+			exit(1)
 		}
 	}
 }
@@ -458,7 +284,7 @@ func genNewOtp() error {
 	pps := NL + strings.Join(pp, NL) + NL
 
 	f, err := os.OpenFile(OtpListPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
-	if err != nil {
+	if err!=nil {
 		return err
 	}
 	if _, err := f.Write([]byte(pps)); err != nil {
@@ -473,65 +299,64 @@ func genNewOtp() error {
 		return err
 	}
 
-	tgmsg := fmt.Sprintf(
+	tgmsg := F(
 		"no valid one-time passwords left."+NL+
 			"more one-time passwords:"+NL+
 			"%s",
 		pps,
 	)
 	if err = tglog(tgmsg, TgBossChatIds); err != nil {
-		return fmt.Errorf("tglog %v", err)
+		return EF("tglog %v", err)
 	}
-	perr("sent more one-time passwords to %+v", TgBossChatIds)
+	perr(F("sent more one-time passwords to %+v", TgBossChatIds))
 
 	return nil
 }
 
 func isValidInConn(conn *net.Conn) bool {
 	remoteAddr := getRemoteAddr(conn)
-	perr("remote [%s]", remoteAddr)
-
-	OtpLog, err := getOtpLog()
-	if err != nil {
-		perr("ERROR get otp log %v", err)
-		return false
-	}
-
-	for _, r := range OtpLog {
-		if time.Now().After(r.Expire) {
-			continue
-		}
-		if remoteAddr == r.Addr {
+	perr(F("remote [%s]", remoteAddr))
+	for _, naa := range NoAuthAddrs {
+		if remoteAddr == naa {
+			perr(F("remote [%s] NO AUTH", remoteAddr))
 			return true
 		}
 	}
-
+	OtpLog, err := getOtpLog()
+	if err!=nil {
+		perr(F("ERROR get otp log %v", err))
+		return false
+	}
+	for _, r := range OtpLog {
+		if time.Now().After(r.Expire) { continue }
+		if remoteAddr == r.Addr { return true }
+	}
 	return false
 }
 
 func askPassInConn(conn *net.Conn) (pw string, remoteAddrSeen bool, err error) {
 	passwordBytes := make([]byte, MaxPasswordLength)
 	err = (*conn).SetReadDeadline(time.Now().Add(AskPasswordTimeout))
-	if err != nil {
+	if err!=nil {
 		return "", false, err
 	}
 	_, err = (*conn).Read(passwordBytes)
-	if err != nil {
+	if err!=nil {
 		return "", false, err
 	}
 	password := strings.TrimSpace(string(bytes.TrimRight(passwordBytes, "\x00")))
 
 	remoteAddr := getRemoteAddr(conn)
-	perr("remote [%s] password [%s]", remoteAddr, atonString(password))
+	perr(F("remote [%s] password [%s]", remoteAddr, AtonString(password)))
 
 	OtpLog, err := getOtpLog()
-	if err != nil {
-		return "", false, fmt.Errorf("get otp log %v", err)
+	if err!=nil {
+		return "", false, EF("get otp log %v", err)
 	}
 
 	for _, r := range OtpLog {
 		if password == r.Password {
-			return "", false, fmt.Errorf("password [%s] was used before by remote [%s]", password, r.Addr)
+			return "", false, EF("password [%s] was used before by remote [%s]", password, r.Addr)
 		}
 	}
 
@@ -543,11 +368,11 @@ func askPassInConn(conn *net.Conn) (pw string, remoteAddrSeen bool, err error) {
 	}
 
 	OtpList, err := getOtpList()
-	if err != nil {
+	if err!=nil {
 		return "", remoteAddrSeen, err
 	}
-	if len(OtpList) == 0 {
-		return "", remoteAddrSeen, fmt.Errorf("empty otp list")
+	if len(OtpList)==0 {
+		return "", remoteAddrSeen, EF("empty otp list")
 	}
 
 	for _, p := range OtpList {
@@ -559,19 +384,21 @@ func askPassInConn(conn *net.Conn) (pw string, remoteAddrSeen bool, err error) {
 		if err != nil {
 			return "", remoteAddrSeen, err
 		}
-		otprecord := fmt.Sprintf(
+		otprecord := F(
 			"%s"+TAB+"%s"+TAB+"%s"+NL,
-			password, remoteAddr, time.Now().UTC().Add(OtpPipeLifetime).Format(TimestampLayout),
+			password, 
+			remoteAddr, 
+			time.Now().UTC().Add(OtpPipeLifetime).Format(TimestampLayout),
 		)
-		if _, err := OtpLogFile.Write([]byte(otprecord)); err != nil {
+		if _, err := OtpLogFile.Write([]byte(otprecord)); err!=nil {
 			OtpLogFile.Close()
 			return "", remoteAddrSeen, err
 		}
-		if err := OtpLogFile.Sync(); err != nil {
+		if err := OtpLogFile.Sync(); err!=nil {
 			OtpLogFile.Close()
 			return "", remoteAddrSeen, err
 		}
-		if err := OtpLogFile.Close(); err != nil {
+		if err := OtpLogFile.Close(); err!=nil {
 			return "", remoteAddrSeen, err
 		}
 
@@ -580,12 +407,12 @@ func askPassInConn(conn *net.Conn) (pw string, remoteAddrSeen bool, err error) {
 		return password, remoteAddrSeen, nil
 	}
 
-	return "", remoteAddrSeen, fmt.Errorf("invalid password [%s]", atonString(password))
+	return "", remoteAddrSeen, EF("invalid password [%s]", AtonString(password))
 }
 
 func allowAccept(addr string) (allow chan bool, connch chan *net.Conn, err error) {
 	l, err := net.Listen("tcp4", addr)
-	if err != nil {
+	if err!=nil {
 		return
 	}
 	allow = make(chan bool)
@@ -596,38 +423,38 @@ func allowAccept(addr string) (allow chan bool, connch chan *net.Conn, err error
 
 			l.(*net.TCPListener).SetDeadline(time.Now().Add(TcpTimeout))
 			conn, err := l.Accept()
-			if err != nil {
-				perr("ERROR accept incoming connection %v", err)
+			if err!=nil {
+				perr(F("ERROR accept incoming connection %v", err))
 				connch <- nil
 				continue
 			}
 
 			remoteAddr := getRemoteAddr(&conn)
-			perr("DEBUG accepted incoming connection from remote [%s]", remoteAddr)
+			perr(F("DEBUG accepted incoming connection from remote [%s]", remoteAddr))
 
 			if isValidInConn(&conn) {
-				perr("DEBUG valid incoming connection from remote [%s]", remoteAddr)
+				perr(F("DEBUG valid incoming connection from remote [%s]", remoteAddr))
 				connch <- &conn
 				continue
 			}
 
-			perr("DEBUG asking for password from remote [%s]", remoteAddr)
+			perr(F("DEBUG asking for password from remote [%s]", remoteAddr))
 			pw, remoteAddrSeen, err := askPassInConn(&conn)
-			if err != nil {
-				perr("ERROR asking for password from remote [%s] %v", remoteAddr, err)
+			if err!=nil {
+				perr(F("ERROR asking for password from remote [%s] %v", remoteAddr, err))
 				connch <- nil
 				continue
 			}
 
-			authmsg := fmt.Sprintf(
+			authmsg := F(
 				"ip address %s successfully authenticated"+NL+
 					"with one-time password %s"+NL+
 					"for duration %d minutes"+NL,
 				remoteAddr, pw, int(OtpPipeLifetime.Minutes()),
 			)
 
-			if !remoteAddrSeen {
-				authmsg += "WARNING NEW IP ADDRESS" + NL
+			if ! remoteAddrSeen {
+				authmsg += "WARNING NEW IP ADDRESS"+NL
 			}
 
 			if err := conn.SetWriteDeadline(time.Now().UTC().Add(11 * time.Second)); err == nil {
@@ -635,18 +462,15 @@ func allowAccept(addr string) (allow chan bool, connch chan *net.Conn, err error
 			}
 			conn.Close()
 
-			if err := tglog(authmsg, TgLogChatIds); err != nil {
-				perr("ERROR tglog %v", err)
+			if err := tglog(authmsg, TgLogChatIds); err!=nil {
+				perr(F("ERROR tglog %v", err))
 			}
 
-			perr("ip address %s session finishes in %d minutes", remoteAddr, int(OtpPipeLifetime.Minutes()))
+			perr(F("ip address %s session finishes in %d minutes", remoteAddr, int(OtpPipeLifetime.Minutes())))
 			time.AfterFunc(OtpPipeLifetime, func() {
-				finmsg := fmt.Sprintf(
-					"ip address %s session finished"+NL,
-					remoteAddr,
-				)
+				finmsg := F("ip address %s session finished", remoteAddr)+NL
 				if err := tglog(finmsg, TgLogChatIds); err != nil {
-					perr("ERROR tglog %v", err)
+					perr(F("ERROR tglog %v", err))
 				}
 			})
 
@@ -686,3 +510,189 @@ func (c timeoutConn) Write(buf []byte) (int, error) {
 	c.Conn.SetWriteDeadline(time.Now().Add(TcpTimeout))
 	return c.Conn.Write(buf)
 }
+
+
+func init() {
+	var err error
+
+	rand.Seed(time.Now().Unix())
+
+	if len(args) != 2 {
+		perr(F("args %+v"+NL, args))
+		perr(F("%s", Usage))
+		exit(1)
+	}
+
+	if os.Getenv("DEBUG") != "" {
+		DEBUG = true
+	}
+
+	if v := os.Getenv("TcpTimeout"); v != "" {
+		TcpTimeout, err = time.ParseDuration(v)
+		if err != nil {
+			perr(F("ERROR parse TcpTimeout duration %v", err))
+			exit(1)
+		}
+	} else {
+		TcpTimeout = TcpTimeoutDef
+	}
+
+	if v := os.Getenv("OtpPipeLifetime"); v != "" {
+		OtpPipeLifetime, err = time.ParseDuration(v)
+		if err != nil {
+			perr(F("ERROR parse OtpPipeLifetime duration %v", err))
+			exit(1)
+		}
+	} else {
+		OtpPipeLifetime = OtpPipeLifetimeDef
+	}
+
+	OtpListPath = os.Getenv("OtpListPath")
+	if OtpListPath == "" {
+		OtpListPath = OtpListPathDef
+	}
+	OtpLogPath = os.Getenv("OtpLogPath")
+	if OtpLogPath == "" {
+		OtpLogPath = OtpLogPathDef
+	}
+
+	if v := os.Getenv("TgApiUrl"); v != "" {
+		TgApiUrl = v
+	}
+	perr(F("TgApiUrl [%s]", TgApiUrl))
+
+	TgToken = os.Getenv("TgToken")
+	if TgToken == "" {
+		perr(F("WARNING empty TgToken env var"))
+	}
+
+	for _, i := range strings.Split(os.Getenv("TgLogChatId"), ",") {
+		if i == "" {
+			continue
+		}
+		chatid, err := strconv.Atoi(i)
+		if err != nil || chatid == 0 {
+			perr(F("WARNING invalid TgLogChatId chat id [%s]", i))
+		}
+		TgLogChatIds = append(TgLogChatIds, chatid)
+	}
+	if len(TgLogChatIds) == 0 {
+		perr("WARNING empty or invalid TgLogChatId env var")
+	}
+
+	for _, i := range strings.Split(os.Getenv("TgBossChatId"), ",") {
+		if i == "" {
+			continue
+		}
+		chatid, err := strconv.Atoi(i)
+		if err != nil || chatid == 0 {
+			perr(F("WARNING invalid TgBossChatId chat id [%s]", i))
+		}
+		TgBossChatIds = append(TgBossChatIds, chatid)
+	}
+	if len(TgBossChatIds) == 0 {
+		perr("WARNING empty or invalid TgBossChatId env var")
+	}
+	
+	TgLogPrefix = os.Getenv("TgLogPrefix")
+	perr(F("TgLogPrefix [%s]", TgLogPrefix))
+	TgLogSuffix = os.Getenv("TgLogSuffix")
+	perr(F("TgLogSuffix [%s]", TgLogSuffix))
+	
+	NoAuthAddrs = append(NoAuthAddrs, "127.0.0.1")
+	NoAuthAddrs = append(NoAuthAddrs, "::1")
+	if v := os.Getenv("NoAuthAddrs"); v!="" {
+		NoAuthAddrs = nil
+		for _, addr := range strings.Fields(v) {
+			if addr=="" { continue }
+			NoAuthAddrs = append(NoAuthAddrs, addr)
+		}
+	}
+	perr(F("NoAuthAddrs <%d> (%s)", len(NoAuthAddrs), NoAuthAddrs))
+}
+
+func main() {
+	var err error
+
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		s := <-sigs
+		perr(F("signal [%s] received - exiting", s))
+		exit(0)
+	}()
+
+	if _, err := getOtpList(); err != nil {
+		perr(F("ERROR get otp list %v", err))
+		exit(1)
+	}
+
+	otplog, err := getOtpLog()
+	if err!=nil {
+		perr(F("ERROR get otp log %v", err))
+		exit(1)
+	}
+	for _, r := range otplog {
+		if tillExpire := r.Expire.Sub(time.Now()); tillExpire>0 {
+			remoteAddr := r.Addr
+			perr(F("ip address %s session finishes in %d minutes", remoteAddr, int(tillExpire.Minutes())))
+			time.AfterFunc(tillExpire, func() {
+				finmsg := F("ip address %s session finished", remoteAddr) + NL
+				if err := tglog(finmsg, TgLogChatIds); err!=nil {
+					perr(F("ERROR tglog %v", err))
+				}
+			})
+		}
+	}
+
+	checkNumValidOtp()
+
+	addr1, addr2 := args[0], args[1]
+
+	al1, ch1, err := allowAccept(addr1)
+	if err != nil {
+		perr(F("ERROR allowAccept [%s] %v", addr1, err))
+		exit(1)
+	}
+	perr("DEBUG started goroutine to accept incoming connections")
+
+	al2, ch2, err := allowDial(addr2)
+	if err != nil {
+		perr(F("ERROR allowDial [%s] %v", addr2, err))
+		exit(1)
+	}
+	perr("DEBUG started goroutine to dial outcoming connections")
+
+	for {
+		al1 <- true
+		conn1 := <-ch1
+		if conn1 == nil {
+			continue
+		}
+		perr(F(
+			"remote [%s] local [%s] ->", 
+			(*conn1).RemoteAddr(),
+			(*conn1).LocalAddr(),
+		))
+		go func(conn1 *net.Conn) {
+			defer (*conn1).Close()
+			al2 <- true
+			conn2 := <-ch2
+			if conn2==nil { return }
+			perr(F(
+				"remote [%s] local [%s] -> local [%s] remote [%s]", 
+				(*conn1).RemoteAddr(), 
+				(*conn1).LocalAddr(), 
+				(*conn2).LocalAddr(), 
+				(*conn2).RemoteAddr(),
+			))
+			defer (*conn2).Close()
+			tconn1 := timeoutConn{*conn1}
+			tconn2 := timeoutConn{*conn2}
+			go io.Copy(*conn2, tconn1)
+			io.Copy(*conn1, tconn2)
+		}(conn1)
+	}
+}
+
+
